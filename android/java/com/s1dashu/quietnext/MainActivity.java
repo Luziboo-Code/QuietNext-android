@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.local/";
     private WebView web;
     private InputMethodManager imm;
+    private long lastShowKeyboardAt = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -76,14 +77,23 @@ public class MainActivity extends Activity {
             @JavascriptInterface
             public void showKeyboard() {
                 runOnUiThread(() -> {
-                    web.requestFocus();
+                    // A single tap can ask for the keyboard twice (focus change
+                    // and pointer up). Repeating SHOW_FORCED that quickly can
+                    // wedge some IMEs, so coalesce the requests.
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (now - lastShowKeyboardAt < 300L) return;
+                    lastShowKeyboardAt = now;
+                    if (!web.hasFocus()) web.requestFocus();
                     imm.showSoftInput(web, InputMethodManager.SHOW_FORCED);
                 });
             }
 
             @JavascriptInterface
             public void hideKeyboard() {
-                runOnUiThread(() -> imm.hideSoftInputFromWindow(web.getWindowToken(), 0));
+                runOnUiThread(() -> {
+                    lastShowKeyboardAt = 0L;
+                    imm.hideSoftInputFromWindow(web.getWindowToken(), 0);
+                });
             }
         }, "QuietHost");
 
