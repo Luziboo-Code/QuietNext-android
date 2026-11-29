@@ -25,8 +25,21 @@ import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import org.json.JSONObject;
 
 /**
  * QuietNext for Android: the same Rust/GPUI application, compiled for wasm32
@@ -39,6 +52,11 @@ public class MainActivity extends Activity {
     private WebView web;
     private InputMethodManager imm;
     private long lastShowKeyboardAt = 0L;
+    // Cloud sync: the page's HTTP requests run here. A WebView's fetch would be
+    // blocked by CORS; doing them natively both works and keeps credentials in
+    // the page's own request headers.
+    private final ExecutorService httpPool = Executors.newSingleThreadExecutor();
+    private final ConcurrentHashMap<Integer, byte[]> httpResults = new ConcurrentHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -94,6 +112,41 @@ public class MainActivity extends Activity {
                     lastShowKeyboardAt = 0L;
                     imm.hideSoftInputFromWindow(web.getWindowToken(), 0);
                 });
+            }
+
+            @JavascriptInterface
+            public void httpRequest(int id, String method, String url, String headersJson, String bodyB64) {
+                httpPool.execute(() -> {
+                    try {
+                        int status = performHttp(id, method, url, headersJson, bodyB64);
+                        runOnUiThread(() -> web.evaluateJavascript(
+                                "window.__qnHttpDone(" + id + "," + status + ",null)", null));
+                    } catch (Exception e) {
+                        String msg = JSONObject.quote(String.valueOf(e));
+                        runOnUiThread(() -> web.evaluateJavascript(
+                                "window.__qnHttpDone(" + id + ",0," + msg + ")", null));
+                    }
+                });
+            }
+
+            @JavascriptInterface
+            public int httpResultLength(int id) {
+                byte[] b = httpResults.get(id);
+                return b == null ? 0 : b.length;
+            }
+
+            @JavascriptInterface
+            public String httpResultChunk(int id, int offset, int len) {
+                byte[] b = httpResults.get(id);
+                if (b == null || offset < 0 || offset >= b.length) return "";
+                int n = Math.min(len, b.length - offset);
+                byte[] part = java.util.Arrays.copyOfRange(b, offset, offset + n);
+                return android.util.Base64.encodeToString(part, android.util.Base64.NO_WRAP);
+            }
+
+            @JavascriptInterface
+            public void httpResultFree(int id) {
+                httpResults.remove(id);
             }
         }, "QuietHost");
 
@@ -176,6 +229,93 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         web.loadUrl(ORIGIN + "index.html");
+    }
+
+    /** One page HTTP request; the body is stored by id for chunked reads. */
+    private int performHttp(int id, String method, String url, String headersJson, String bodyB64) throws Exception {
+        URL u = new URL(url);
+        JSONObject headers = new JSONObject(headersJson == null ? "{}" : headersJson);
+        if ("MKCOL".equalsIgnoreCase(method)) return rawRequest(id, method, u, headers);
+
+        HttpURLConnection c = (HttpURLConnection) u.openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(180000);
+        c.setInstanceFollowRedirects(true);
+        for (Iterator<String> it = headers.keys(); it.hasNext();) {
+            String k = it.next();
+            c.setRequestProperty(k, headers.optString(k));
+        }
+        byte[] body = (bodyB64 == null || bodyB64.isEmpty())
+                ? null : android.util.Base64.decode(bodyB64, android.util.Base64.DEFAULT);
+        if (body != null) {
+            c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream os = c.getOutputStream()) { os.write(body); }
+        }
+        int status = c.getResponseCode();
+        InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+        httpResults.put(id, readAll(in));
+        c.disconnect();
+        return status;
+    }
+
+    /** MKCOL is not one of HttpURLConnection's methods: speak HTTP/1.1 directly. */
+    private int rawRequest(int id, String method, URL u, JSONObject headers) throws Exception {
+        boolean tls = "https".equalsIgnoreCase(u.getProtocol());
+        int port = u.getPort() != -1 ? u.getPort() : (tls ? 443 : 80);
+        Socket socket;
+        if (tls) {
+            SSLSocket s = (SSLSocket) SSLSocketFactory.getDefault().createSocket(u.getHost(), port);
+            SSLParameters p = s.getSSLParameters();
+            p.setEndpointIdentificationAlgorithm("HTTPS");
+            s.setSSLParameters(p);
+            s.startHandshake();
+            socket = s;
+        } else {
+            socket = new Socket(u.getHost(), port);
+        }
+        socket.setSoTimeout(30000);
+        try {
+            String path = u.getFile();
+            if (path == null || path.isEmpty()) path = "/";
+            StringBuilder req = new StringBuilder();
+            req.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+            req.append("Host: ").append(u.getHost());
+            if ((tls && port != 443) || (!tls && port != 80)) req.append(':').append(port);
+            req.append("\r\n");
+            for (Iterator<String> it = headers.keys(); it.hasNext();) {
+                String k = it.next();
+                if ("Host".equalsIgnoreCase(k) || "Content-Length".equalsIgnoreCase(k)) continue;
+                req.append(k).append(": ").append(headers.optString(k)).append("\r\n");
+            }
+            req.append("Content-Length: 0\r\nConnection: close\r\n\r\n");
+            OutputStream os = socket.getOutputStream();
+            os.write(req.toString().getBytes(StandardCharsets.UTF_8));
+            os.flush();
+
+            StringBuilder line = new StringBuilder();
+            InputStream in = socket.getInputStream();
+            int ch;
+            while ((ch = in.read()) != -1 && ch != '\n' && line.length() < 200) {
+                if (ch != '\r') line.append((char) ch);
+            }
+            httpResults.put(id, new byte[0]);
+            String[] parts = line.toString().split(" ");
+            return parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
+        } finally {
+            socket.close();
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        in.close();
+        return out.toByteArray();
     }
 
     private static String mime(String name) {

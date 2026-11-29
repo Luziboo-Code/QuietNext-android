@@ -76,6 +76,61 @@
   window.quietErrors = [];
   const err = console.error.bind(console);
   console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
+
+  // Cloud sync needs cross-origin HTTP. Android's page forwards each request to
+  // the native WebView client, which also sidesteps CORS; a browser uses fetch.
+  (function () {
+    function toB64(u8) {
+      var s = "", chunk = 0x8000;
+      for (var i = 0; i < u8.length; i += chunk) s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+      return btoa(s);
+    }
+    function fromB64(b64) {
+      var s = atob(b64), u = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+      return u;
+    }
+    window.__qnHttp = function (method, url, headersJson, body) {
+      var host = window.QuietHost;
+      if (host && host.httpRequest) {
+        var id = (window.__qnHttpSeq = (window.__qnHttpSeq || 0) + 1);
+        return new Promise(function (resolve, reject) {
+          window.__qnHttpPending = window.__qnHttpPending || {};
+          window.__qnHttpPending[id] = { resolve: resolve, reject: reject };
+          try { host.httpRequest(id, method, url, headersJson, body && body.length ? toB64(body) : ""); }
+          catch (e) { delete window.__qnHttpPending[id]; reject(e); }
+        });
+      }
+      return fetch(url, {
+        method: method,
+        headers: JSON.parse(headersJson || "{}"),
+        body: body && body.length ? body : undefined
+      }).then(function (r) {
+        return r.arrayBuffer().then(function (b) { return { status: r.status, body: new Uint8Array(b) }; });
+      });
+    };
+    window.__qnHttpDone = function (id, status, error) {
+      var p = (window.__qnHttpPending || {})[id];
+      if (!p) return;
+      delete window.__qnHttpPending[id];
+      if (error) { p.reject(new Error(error)); return; }
+      try {
+        var total = window.QuietHost.httpResultLength(id), parts = [], off = 0;
+        while (off < total) {
+          var u = fromB64(window.QuietHost.httpResultChunk(id, off, 65536));
+          if (!u.length) break;
+          parts.push(u);
+          off += u.length;
+        }
+        window.QuietHost.httpResultFree(id);
+        var size = 0;
+        parts.forEach(function (u) { size += u.length; });
+        var out = new Uint8Array(size), at = 0;
+        parts.forEach(function (u) { out.set(u, at); at += u.length; });
+        p.resolve({ status: status, body: out });
+      } catch (e) { p.reject(e); }
+    };
+  })();
 </script>
 <script type="module">
   import init from "./QuietNext.js";
