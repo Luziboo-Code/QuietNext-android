@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f4">
+<title>QuietNext</title>
+<link rel="modulepreload" href="./QuietNext.js">
+<link rel="preload" as="fetch" crossorigin href="./QuietNext_bg.wasm" type="application/wasm">
+<script>
+  for (const f of ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold", "JetBrainsMono-Regular"]) preload(`fonts/${f}.ttf`);
+  function preload(href) { const l = document.createElement("link"); l.rel = "preload"; l.as = "fetch"; l.crossOrigin = "anonymous"; l.href = href; document.head.append(l); }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f5f4; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  #status { position: fixed; inset: 0; display: grid; place-items: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #6b716e; pointer-events: none; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="status">Loading…</div>
+<script>
+  // Summon the Android soft keyboard when a text field (gpui's hidden IME
+  // textarea) gains focus; the system otherwise keeps it hidden while a
+  // hardware keyboard is attached (emulators, tablets with a keyboard).
+  (function () {
+    function show() {
+      try { if (window.QuietHost && window.QuietHost.showKeyboard) window.QuietHost.showKeyboard(); } catch (e) {}
+    }
+    function hide() {
+      try { if (window.QuietHost && window.QuietHost.hideKeyboard) window.QuietHost.hideKeyboard(); } catch (e) {}
+    }
+    // gpui_web calls these when a text field gains or loses focus; Android
+    // keeps the soft keyboard hidden while a hardware keyboard is attached,
+    // so the host opens it explicitly.
+    window.quietShowKeyboard = show;
+    window.quietHideKeyboard = hide;
+  })();
+
+  // Emulators and tablets with a mouse send mouse drags, which the canvas app
+  // treats as selection rather than a pan. On a touch-first host turn a mouse
+  // drag into the wheel the app already scrolls with (touch drags are left to
+  // the app's own pan handling).
+  (function () {
+    var enable = navigator.maxTouchPoints > 0 || location.hostname === 'appassets.local'
+      || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+    if (!enable) return;
+    var drag = null;
+    function canvasOf(el) { return (el && el.tagName === 'CANVAS') ? el : document.querySelector('canvas'); }
+    window.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      var c = canvasOf(e.target);
+      if (!c) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, canvas: c };
+    }, true);
+    window.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) < 8) return;
+        drag.moved = true;
+      }
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      drag.canvas.dispatchEvent(new WheelEvent('wheel', {
+        clientX: e.clientX, clientY: e.clientY, deltaX: -dx, deltaY: -dy,
+        deltaMode: 0, bubbles: true, cancelable: true
+      }));
+    }, true);
+    function end(e) { if (drag && e.pointerId === drag.id) drag = null; }
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
+  })();
+
+  window.quietErrors = [];
+  const err = console.error.bind(console);
+  console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
+</script>
+<script type="module">
+  import init from "./QuietNext.js";
+  init().catch(e => { document.getElementById("status").textContent = "This device could not start QuietNext (" + e + ")."; console.error(e); });
+</script>
+</body>
+</html>

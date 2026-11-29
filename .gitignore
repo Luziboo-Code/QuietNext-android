@@ -1,0 +1,14 @@
+# Portable toolchain (JDK + Android SDK) — install locally, not versioned.
+/tools/
+
+# Build outputs
+/dist/
+/android/build/
+/android/assets/
+*.idsig
+
+# Local signing key (build.ps1 generates one if missing)
+/android/release.keystore
+
+# Tool/agent local state
+/.commandcode/
