@@ -216,7 +216,7 @@ public class MainActivity extends Activity {
         // so keep a strip there for the page instead of the system.
         if (Build.VERSION.SDK_INT >= 29) {
             web.post(() -> {
-                int w = (int) (32 * getResources().getDisplayMetrics().density);
+                int w = (int) (48 * getResources().getDisplayMetrics().density);
                 web.setSystemGestureExclusionRects(
                         java.util.Collections.singletonList(new android.graphics.Rect(0, 0, w, web.getHeight())));
             });
