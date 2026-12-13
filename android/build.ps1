@@ -23,8 +23,8 @@ $d8        = Join-Path $bt 'd8.bat'
 $keytool   = Join-Path $jdk 'bin\keytool.exe'
 $javac     = Join-Path $jdk 'bin\javac.exe'
 
-$versionCode = '72'
-$versionName = '0.3.5'
+$versionCode = '73'
+$versionName = '0.3.22'
 
 if (Test-Path $build) { Remove-Item $build -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $build, "$build\gen", "$build\classes", "$build\dex" | Out-Null
